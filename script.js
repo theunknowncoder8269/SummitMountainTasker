@@ -1,34 +1,58 @@
-const DAYS_OF_WEEK = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
-const SHORT_DAYS = {
-  Sunday: 'Sun',
-  Monday: 'Mon',
-  Tuesday: 'Tue',
-  Wednesday: 'Wed',
-  Thursday: 'Thu',
-  Friday: 'Fri',
-  Saturday: 'Sat'
-};
+const SUPABASE_URL = "https://YOUR-PROJECT-REF.supabase.co";
+const SUPABASE_ANON_KEY = "YOUR-PUBLISHABLE-OR-ANON-KEY";
 
-const STORAGE_KEY = 'summit_todo_records_v1';
-const todayName = DAYS_OF_WEEK[new Date().getDay()];
+const STORAGE_KEY = "summit_todo_records_v1";
+const DAY_NAMES = [
+  "Sunday",
+  "Monday",
+  "Tuesday",
+  "Wednesday",
+  "Thursday",
+  "Friday",
+  "Saturday"
+];
+const BOARD_DAYS = [
+  "Monday",
+  "Tuesday",
+  "Wednesday",
+  "Thursday",
+  "Friday",
+  "Saturday",
+  "Sunday",
+  ""
+];
 
-const tasks = {
-  records: [],
-  filter: 'All',
-  activeDay: todayName,
-  expandedDays: new Set([todayName]),
-  ready: false
-};
+const supabaseClient =
+  window.supabase && SUPABASE_URL.startsWith("https://")
+    ? window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY)
+    : null;
 
-const dayBoard = document.getElementById('day-board');
-const statusEl = document.getElementById('status');
-const repeatSelect = document.getElementById('repeat-input');
-const customRepeatBox = document.getElementById('custom-repeat-box');
-const customIntervalInput = document.getElementById('custom-interval');
-const customUnitSelect = document.getElementById('custom-unit');
-const customWeekdaysWrap = document.getElementById('custom-weekdays-wrap');
+let currentUser = null;
+let records = [];
+let activeFilter = "All";
+let expandedDays = new Set();
 
-function loadLocalRecords() {
+function getTodayName() {
+  return DAY_NAMES[new Date().getDay()];
+}
+
+let selectedProgressDay = getTodayName();
+
+function setStatus(msg) {
+  const el = document.getElementById("status");
+  if (el) el.textContent = msg || "";
+}
+
+function escapeHtml(str) {
+  return String(str || "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function readLocalCache() {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     const parsed = raw ? JSON.parse(raw) : [];
@@ -38,612 +62,577 @@ function loadLocalRecords() {
   }
 }
 
-function saveLocalRecords(records) {
+function writeLocalCache(list) {
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(records));
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(list));
   } catch (_) {}
 }
 
-function message(text) {
-  statusEl.textContent = text;
+async function pullCloudRecords() {
+  if (!supabaseClient || !currentUser) return null;
+  const { data, error } = await supabaseClient
+    .from("tasks")
+    .select("id, payload, updated_at")
+    .eq("user_id", currentUser.id)
+    .order("updated_at", { ascending: true });
+
+  if (error) {
+    console.error("Failed to load tasks from Supabase:", error.message);
+    return null;
+  }
+
+  return (data || []).map((row) => ({
+    ...row.payload,
+    id: row.payload?.id || row.id
+  }));
 }
 
-function icon(name) {
-  const i = document.createElement('i');
-  i.setAttribute('data-lucide', name);
-  return i;
+async function syncRecordToCloud(record) {
+  if (!supabaseClient || !currentUser || !record || !record.id) return;
+  const { error } = await supabaseClient.from("tasks").upsert(
+    {
+      id: String(record.id),
+      user_id: currentUser.id,
+      payload: record,
+      updated_at: new Date().toISOString()
+    },
+    { onConflict: "user_id,id" }
+  );
+  if (error) {
+    console.error("Failed to sync task to Supabase:", error.message);
+  }
 }
 
-function taskRecords() {
-  return tasks.records.filter(t => t.kind !== 'list');
+async function deleteRecordFromCloud(recordId) {
+  if (!supabaseClient || !currentUser || !recordId) return;
+  const { error } = await supabaseClient
+    .from("tasks")
+    .delete()
+    .eq("user_id", currentUser.id)
+    .eq("id", String(recordId));
+  if (error) {
+    console.error("Failed to delete task from Supabase:", error.message);
+  }
 }
 
-function listNames() {
-  return [...new Set(tasks.records.filter(t => t.kind === 'list').map(t => t.title))];
+function saveAndSyncRecord(record) {
+  writeLocalCache(records);
+  if (record) syncRecordToCloud(record);
 }
 
-function selectedCustomWeekdays() {
-  return [...document.querySelectorAll('#custom-weekdays .day-pill.active')].map(btn => btn.dataset.day);
+function removeAndSyncRecord(recordId) {
+  writeLocalCache(records);
+  deleteRecordFromCloud(recordId);
 }
 
-function syncCustomRepeatUI() {
-  const isCustom = repeatSelect.value === 'custom';
-  customRepeatBox.hidden = !isCustom;
-  customWeekdaysWrap.hidden = !isCustom || customUnitSelect.value !== 'week';
+function getCustomCategories() {
+  const set = new Set();
+  for (const r of records) {
+    if (r && r.type === "list" && typeof r.name === "string" && r.name.trim()) {
+      set.add(r.name.trim());
+    }
+    if (r && r.type !== "list" && typeof r.category === "string" && r.category.trim()) {
+      set.add(r.category.trim());
+    }
+  }
+  return Array.from(set);
 }
 
-repeatSelect.addEventListener('change', syncCustomRepeatUI);
-customUnitSelect.addEventListener('change', syncCustomRepeatUI);
+function getTasks() {
+  return records.filter((r) => r && r.type !== "list");
+}
 
-document.querySelectorAll('#custom-weekdays .day-pill').forEach(btn => {
-  btn.addEventListener('click', () => {
-    const next = !btn.classList.contains('active');
-    btn.classList.toggle('active', next);
-    btn.setAttribute('aria-pressed', String(next));
-  });
-});
+function getRepeatRule(task) {
+  if (!task || !task.repeat) return { mode: "none", interval: 1, unit: "day", days: [] };
+  if (typeof task.repeat === "string") {
+    return { mode: task.repeat, interval: 1, unit: "day", days: [] };
+  }
+  return {
+    mode: task.repeat.mode || "none",
+    interval: Math.max(1, Number(task.repeat.interval) || 1),
+    unit: task.repeat.unit || "day",
+    days: Array.isArray(task.repeat.days) ? task.repeat.days : []
+  };
+}
 
 function formatRepeatLabel(task) {
-  if (!task.repeat || task.repeat === 'none') return '';
-  if (task.repeat === 'custom') {
-    const interval = Math.max(1, Number(task.repeat_interval) || 1);
-    const unit = task.repeat_unit || 'week';
-    const unitLabel = interval === 1 ? unit : unit + 's';
-    let label = `Every ${interval} ${unitLabel}`;
-    if (unit === 'week' && Array.isArray(task.repeat_days) && task.repeat_days.length) {
-      label += ' on ' + task.repeat_days.map(d => SHORT_DAYS[d] || d).join(', ');
-    }
-    return label;
+  const rule = getRepeatRule(task);
+  if (rule.mode === "none") return "";
+  if (rule.mode === "daily") return "Daily";
+  if (rule.mode === "weekly") return "Weekly";
+  if (rule.mode === "monthly") return "Monthly";
+  if (rule.mode === "custom") {
+    const unitLabel =
+      rule.interval === 1 ? rule.unit : `${rule.unit}s`;
+    const daysText = rule.days.length ? ` on ${rule.days.join(", ")}` : "";
+    return `Every ${rule.interval} ${unitLabel}${daysText}`;
   }
-  return 'Repeats ' + task.repeat;
+  return "";
 }
 
-function getDaysForTask(task) {
-  const matched = new Set();
-  if (task.day && DAYS_OF_WEEK.includes(task.day)) {
-    matched.add(task.day);
+function taskAppliesToDay(task, dayName) {
+  const rule = getRepeatRule(task);
+  if (rule.mode === "daily") return true;
+  if (rule.mode === "custom" && rule.unit === "day" && rule.interval === 1) return true;
+  if (rule.mode === "custom" && Array.isArray(rule.days) && rule.days.length > 0) {
+    return rule.days.includes(dayName);
+  }
+  const assignedDay = task.day || "";
+  if (!assignedDay) return dayName === "";
+  return assignedDay === dayName;
+}
+
+function isCompletedForDay(task, dayName) {
+  const key = dayName || "any";
+  if (task && task.completed_by_day && typeof task.completed_by_day[key] === "boolean") {
+    return task.completed_by_day[key];
+  }
+  return Boolean(task && task.completed);
+}
+
+function toggleTaskOnDay(taskId, dayName) {
+  const idx = records.findIndex((r) => r && r.id === taskId && r.type !== "list");
+  if (idx === -1) return;
+  const task = { ...records[idx] };
+  const key = dayName || "any";
+  const nextCompleted = !isCompletedForDay(task, dayName);
+  task.completed_by_day = {
+    ...(task.completed_by_day || {}),
+    [key]: nextCompleted
+  };
+  task.completed = nextCompleted;
+  task.completed_at = nextCompleted ? new Date().toISOString() : null;
+  records[idx] = task;
+  render();
+  saveAndSyncRecord(task);
+}
+
+function deleteTask(taskId) {
+  const idx = records.findIndex((r) => r && r.id === taskId && r.type !== "list");
+  if (idx === -1) return;
+  const removed = records[idx];
+  records.splice(idx, 1);
+  render();
+  removeAndSyncRecord(removed.id);
+}
+
+function renderCategoriesAndTabs() {
+  const categories = getCustomCategories();
+  const select = document.getElementById("category-input");
+  const tabsNav = document.getElementById("list-tabs");
+  const newListTab = document.getElementById("new-list-tab");
+
+  if (select) {
+    const prevVal = select.value;
+    select.innerHTML = `<option value="">No list</option>`;
+    for (const cat of categories) {
+      const opt = document.createElement("option");
+      opt.value = cat;
+      opt.textContent = cat;
+      select.appendChild(opt);
+    }
+    if (categories.includes(prevVal)) {
+      select.value = prevVal;
+    }
   }
 
-  const repeat = task.repeat || 'none';
-  if (repeat === 'daily') {
-    DAYS_OF_WEEK.forEach(d => matched.add(d));
-  } else if (repeat === 'weekly') {
-    if (task.day && DAYS_OF_WEEK.includes(task.day)) {
-      matched.add(task.day);
+  if (tabsNav && newListTab) {
+    tabsNav.querySelectorAll('button[data-filter]:not([data-filter="All"])').forEach((btn) => btn.remove());
+    for (const cat of categories) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = `tab canva-button${activeFilter === cat ? " active" : ""}`;
+      btn.dataset.filter = cat;
+      btn.setAttribute("aria-pressed", String(activeFilter === cat));
+      btn.textContent = cat;
+      btn.addEventListener("click", () => {
+        activeFilter = cat;
+        render();
+      });
+      tabsNav.insertBefore(btn, newListTab);
+    }
+
+    const allBtn = tabsNav.querySelector('button[data-filter="All"]');
+    if (allBtn) {
+      allBtn.classList.toggle("active", activeFilter === "All");
+      allBtn.setAttribute("aria-pressed", String(activeFilter === "All"));
+    }
+  }
+}
+
+function renderProgressAndMilestones() {
+  const todayName = getTodayName();
+  if (!expandedDays.size && todayName) {
+    expandedDays.add(todayName);
+  }
+
+  const allTasks = getTasks();
+  const filteredTasks =
+    activeFilter === "All"
+      ? allTasks
+      : allTasks.filter((t) => (t.category || "") === activeFilter);
+
+  const dayLabelEl = document.getElementById("active-day-label");
+  const pctEl = document.getElementById("progress-percent");
+  const fillEl = document.getElementById("progress-fill");
+  const trackEl = document.getElementById("progress-track");
+  const captionEl = document.getElementById("progress-caption");
+
+  const targetDay = selectedProgressDay || todayName;
+  const dayTasks = filteredTasks.filter((t) => taskAppliesToDay(t, targetDay));
+  const completedCount = dayTasks.filter((t) => isCompletedForDay(t, targetDay)).length;
+  const totalCount = dayTasks.length;
+  const pct = totalCount > 0 ? Math.round((completedCount / totalCount) * 100) : 0;
+
+  if (dayLabelEl) dayLabelEl.textContent = targetDay || "Any day";
+  if (pctEl) pctEl.textContent = `${pct}%`;
+  if (fillEl) fillEl.style.width = `${pct}%`;
+  if (trackEl) trackEl.setAttribute("aria-valuenow", String(pct));
+  if (captionEl) {
+    captionEl.textContent =
+      totalCount === 0
+        ? "No tasks assigned to this day yet."
+        : `${completedCount} of ${totalCount} completed.`;
+  }
+
+  const totalCompletedAcrossAll = allTasks.reduce((sum, task) => {
+    const doneDays = Object.values(task.completed_by_day || {}).filter(Boolean).length;
+    return sum + (doneDays > 0 ? doneDays : task.completed ? 1 : 0);
+  }, 0);
+
+  const milestones = [
+    { id: "badge-first", threshold: 1 },
+    { id: "badge-trail", threshold: 3 },
+    { id: "badge-summit", threshold: 5 }
+  ];
+
+  for (const m of milestones) {
+    const badge = document.getElementById(m.id);
+    if (!badge) continue;
+    const unlocked = totalCompletedAcrossAll >= m.threshold;
+    badge.classList.toggle("unlocked", unlocked);
+    const stateEl = badge.querySelector(".badge-state");
+    if (stateEl) stateEl.textContent = unlocked ? "Unlocked" : "";
+  }
+}
+
+function renderDayBoard() {
+  const boardEl = document.getElementById("day-board");
+  const emptyEl = document.getElementById("empty-state");
+  const countEl = document.getElementById("task-count");
+  if (!boardEl) return;
+
+  const todayName = getTodayName();
+  const allTasks = getTasks();
+  const filteredTasks =
+    activeFilter === "All"
+      ? allTasks
+      : allTasks.filter((t) => (t.category || "") === activeFilter);
+
+  if (countEl) {
+    countEl.textContent = `${filteredTasks.length} ${filteredTasks.length === 1 ? "task" : "tasks"}`;
+  }
+
+  if (emptyEl) {
+    emptyEl.hidden = allTasks.length > 0;
+  }
+
+  boardEl.innerHTML = "";
+
+  for (const dayName of BOARD_DAYS) {
+    const displayTitle = dayName || "Any day";
+    const isToday = dayName === todayName;
+    const isExpanded = expandedDays.has(dayName);
+    const dayItems = filteredTasks.filter((t) => taskAppliesToDay(t, dayName));
+    const doneItems = dayItems.filter((t) => isCompletedForDay(t, dayName)).length;
+
+    const section = document.createElement("section");
+    section.className = `day-section${isExpanded ? " expanded" : ""}`;
+
+    const headerBtn = document.createElement("button");
+    headerBtn.type = "button";
+    headerBtn.className = "day-header";
+    headerBtn.setAttribute("aria-expanded", String(isExpanded));
+    headerBtn.innerHTML = `
+      <span class="day-title">${escapeHtml(displayTitle)}${isToday ? ' <span class="today-pill">Today</span>' : ""}</span>
+      <span class="day-meta">${doneItems}/${dayItems.length}</span>
+    `;
+    headerBtn.addEventListener("click", () => {
+      if (expandedDays.has(dayName)) {
+        expandedDays.delete(dayName);
+      } else {
+        expandedDays.add(dayName);
+      }
+      selectedProgressDay = dayName || todayName;
+      render();
+    });
+
+    const listEl = document.createElement("ul");
+    listEl.className = "task-list canva-list";
+    listEl.hidden = !isExpanded;
+
+    if (dayItems.length === 0) {
+      const emptyLi = document.createElement("li");
+      emptyLi.className = "day-empty subtle";
+      emptyLi.textContent = "Nothing scheduled for this day.";
+      listEl.appendChild(emptyLi);
     } else {
-      matched.add(todayName);
-    }
-  } else if (repeat === 'monthly') {
-    if (task.day && DAYS_OF_WEEK.includes(task.day)) {
-      matched.add(task.day);
-    } else if (task.created_at) {
-      const created = new Date(task.created_at);
-      if (!isNaN(created.getTime())) matched.add(DAYS_OF_WEEK[created.getDay()]);
-    }
-  } else if (repeat === 'custom') {
-    const interval = Math.max(1, Number(task.repeat_interval) || 1);
-    const unit = task.repeat_unit || 'week';
-    if (unit === 'day') {
-      if (interval === 1) {
-        DAYS_OF_WEEK.forEach(d => matched.add(d));
-      } else {
-        const startIdx = task.day && DAYS_OF_WEEK.includes(task.day)
-          ? DAYS_OF_WEEK.indexOf(task.day)
-          : new Date().getDay();
-        for (let offset = 0; offset < 7; offset += interval) {
-          matched.add(DAYS_OF_WEEK[(startIdx + offset) % 7]);
-        }
-      }
-    } else if (unit === 'week') {
-      if (Array.isArray(task.repeat_days) && task.repeat_days.length) {
-        task.repeat_days.forEach(d => {
-          if (DAYS_OF_WEEK.includes(d)) matched.add(d);
+      for (const task of dayItems) {
+        const checked = isCompletedForDay(task, dayName);
+        const repeatText = formatRepeatLabel(task);
+        const li = document.createElement("li");
+        li.className = `task-item${checked ? " completed" : ""}`;
+        li.innerHTML = `
+          <button type="button" class="task-check" aria-pressed="${String(checked)}" aria-label="Toggle ${escapeHtml(task.title)}">
+            ${checked ? "✓" : ""}
+          </button>
+          <span class="task-title">${escapeHtml(task.title)}</span>
+          ${task.category ? `<span class="task-tag">${escapeHtml(task.category)}</span>` : ""}
+          ${repeatText ? `<span class="task-repeat">${escapeHtml(repeatText)}</span>` : ""}
+          <button type="button" class="task-delete" aria-label="Delete ${escapeHtml(task.title)}">×</button>
+        `;
+
+        li.querySelector(".task-check")?.addEventListener("click", () => {
+          selectedProgressDay = dayName || todayName;
+          toggleTaskOnDay(task.id, dayName);
         });
-      } else if (task.day && DAYS_OF_WEEK.includes(task.day)) {
-        matched.add(task.day);
-      } else {
-        matched.add(todayName);
-      }
-    } else if (unit === 'month') {
-      if (task.day && DAYS_OF_WEEK.includes(task.day)) {
-        matched.add(task.day);
-      } else {
-        matched.add(todayName);
+
+        li.querySelector(".task-delete")?.addEventListener("click", () => {
+          deleteTask(task.id);
+        });
+
+        listEl.appendChild(li);
       }
     }
+
+    section.appendChild(headerBtn);
+    section.appendChild(listEl);
+    boardEl.appendChild(section);
   }
-
-  return [...matched];
-}
-
-function isCompletedForDay(task, dayName = tasks.activeDay) {
-  const isRepeating = task.repeat && task.repeat !== 'none';
-  if (!isRepeating) return !!task.completed;
-
-  const completionsByDay = task.completed_by_day && typeof task.completed_by_day === 'object'
-    ? task.completed_by_day
-    : {};
-
-  if (dayName && Object.prototype.hasOwnProperty.call(completionsByDay, dayName)) {
-    return !!completionsByDay[dayName];
-  }
-
-  if (!task.completed_at) return false;
-  const done = new Date(task.completed_at);
-  const now = new Date();
-  if (isNaN(done.getTime())) return false;
-
-  if (task.repeat === 'daily') return done.toDateString() === now.toDateString();
-  if (task.repeat === 'monthly') return done.getFullYear() === now.getFullYear() && done.getMonth() === now.getMonth();
-  if (task.repeat === 'weekly') {
-    const start = new Date(now.getFullYear(), now.getMonth(), now.getDate() - ((now.getDay() + 6) % 7));
-    return done >= start && done <= now;
-  }
-  if (task.repeat === 'custom') {
-    const interval = Math.max(1, Number(task.repeat_interval) || 1);
-    const unit = task.repeat_unit || 'week';
-    const msPerDay = 86400000;
-    const doneDay = new Date(done.getFullYear(), done.getMonth(), done.getDate());
-    const nowDay = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-    const diffDays = Math.floor((nowDay - doneDay) / msPerDay);
-
-    if (unit === 'day') return diffDays >= 0 && diffDays < interval;
-    if (unit === 'week') {
-      if (Array.isArray(task.repeat_days) && task.repeat_days.length) {
-        return doneDay.getTime() === nowDay.getTime();
-      }
-      return diffDays >= 0 && diffDays < interval * 7;
-    }
-    if (unit === 'month') {
-      const monthsApart = (now.getFullYear() - done.getFullYear()) * 12 + (now.getMonth() - done.getMonth());
-      return monthsApart >= 0 && monthsApart < interval;
-    }
-  }
-  return !!task.completed;
-}
-
-function selectList(name) {
-  tasks.filter = name;
-  document.querySelectorAll('#list-tabs [data-filter]').forEach(tab => {
-    const active = tab.dataset.filter === name;
-    tab.classList.toggle('active', active);
-    tab.setAttribute('aria-pressed', String(active));
-  });
-  document.getElementById('category-input').value = name === 'All' ? '' : name;
-  render();
-}
-
-function renderLists() {
-  const names = listNames();
-  const tabs = document.getElementById('list-tabs');
-  tabs.querySelectorAll('.custom-list-tab').forEach(tab => tab.remove());
-  const select = document.getElementById('category-input');
-  const previous = select.value;
-  select.replaceChildren(new Option('No list', ''));
-  names.forEach(name => {
-    const tab = document.createElement('button');
-    tab.type = 'button';
-    tab.className = 'tab custom-list-tab canva-button';
-    tab.dataset.filter = name;
-    tab.textContent = name;
-    tab.setAttribute('aria-pressed', String(tasks.filter === name));
-    tab.classList.toggle('active', tasks.filter === name);
-    tab.addEventListener('click', () => selectList(name));
-    tabs.insertBefore(tab, document.getElementById('new-list-tab'));
-    select.add(new Option(name, name));
-  });
-  select.value = names.includes(previous) ? previous : names.includes(tasks.filter) ? tasks.filter : '';
-  if (tasks.filter !== 'All' && !names.includes(tasks.filter)) tasks.filter = 'All';
-}
-
-function createTaskRow(task, contextDay) {
-  const doneState = isCompletedForDay(task, contextDay);
-  const row = document.createElement('li');
-  row.className = 'task-row canva-list' + (doneState ? ' done' : '');
-
-  const check = document.createElement('button');
-  check.type = 'button';
-  check.className = 'check canva-button';
-  check.setAttribute('aria-label', (doneState ? 'Mark incomplete: ' : 'Complete: ') + task.title);
-  check.appendChild(icon('check'));
-  check.addEventListener('click', () => toggleTask(task, check, contextDay));
-
-  const middle = document.createElement('div');
-  middle.className = 'task-main';
-
-  const title = document.createElement('span');
-  title.className = 'task-title canva-text';
-  title.textContent = task.title;
-
-  const metaParts = [
-    task.category || 'No list',
-    contextDay && DAYS_OF_WEEK.includes(contextDay) ? contextDay : (task.day || ''),
-    formatRepeatLabel(task)
-  ].filter(Boolean);
-
-  const category = document.createElement('span');
-  category.className = 'category-label canva-tag';
-  category.textContent = metaParts.join(' · ');
-
-  middle.append(title, category);
-
-  const del = document.createElement('button');
-  del.type = 'button';
-  del.className = 'delete-btn canva-button';
-  del.setAttribute('aria-label', 'Delete: ' + task.title);
-  del.appendChild(icon('trash-2'));
-  del.addEventListener('click', () => deleteTask(task, del));
-
-  row.append(check, middle, del);
-  return row;
-}
-
-function toggleSection(sectionKey, isDay) {
-  if (isDay) {
-    tasks.activeDay = sectionKey;
-    document.getElementById('day-input').value = sectionKey;
-  }
-  if (tasks.expandedDays.has(sectionKey)) {
-    tasks.expandedDays.delete(sectionKey);
-  } else {
-    tasks.expandedDays.add(sectionKey);
-  }
-  render();
 }
 
 function render() {
-  renderLists();
-  const allTaskRecords = taskRecords();
-  const filtered = allTaskRecords.filter(t => tasks.filter === 'All' || t.category === tasks.filter);
-
-  dayBoard.replaceChildren();
-
-  const groups = [
-    ...DAYS_OF_WEEK.map(day => {
-      const items = filtered
-        .filter(t => getDaysForTask(t).includes(day))
-        .sort((a, b) => Number(isCompletedForDay(a, day)) - Number(isCompletedForDay(b, day)) || String(a.created_at).localeCompare(String(b.created_at)));
-      return { key: day, label: day, items };
-    }),
-    {
-      key: 'Unassigned',
-      label: 'Any day',
-      items: filtered
-        .filter(t => !t.day && (!t.repeat || t.repeat === 'none'))
-        .sort((a, b) => Number(isCompletedForDay(a, 'Unassigned')) - Number(isCompletedForDay(b, 'Unassigned')) || String(a.created_at).localeCompare(String(b.created_at)))
-    }
-  ];
-
-  groups.forEach(group => {
-    if (group.key === 'Unassigned' && group.items.length === 0) return;
-
-    const isDay = DAYS_OF_WEEK.includes(group.key);
-    const section = document.createElement('div');
-    const isSelected = isDay && tasks.activeDay === group.key;
-    const isExpanded = tasks.expandedDays.has(group.key);
-
-    section.className = 'day-section' + (isSelected ? ' selected' : '') + (!isExpanded ? ' collapsed' : '');
-
-    const banner = document.createElement('button');
-    banner.type = 'button';
-    banner.className = 'day-banner canva-button';
-    banner.setAttribute('aria-expanded', String(isExpanded));
-
-    const left = document.createElement('span');
-    left.className = 'day-banner-left';
-    const chev = icon('chevron-down');
-    chev.classList.add('day-chevron');
-    const label = document.createElement('span');
-    label.textContent = group.label;
-    left.append(chev, label);
-
-    const right = document.createElement('span');
-    right.className = 'day-banner-right';
-
-    const doneCount = group.items.filter(t => isCompletedForDay(t, group.key)).length;
-    const meta = document.createElement('span');
-    meta.className = 'day-meta';
-    meta.textContent = `${doneCount}/${group.items.length}`;
-    right.appendChild(meta);
-
-    const allDone = group.items.length > 0 && doneCount === group.items.length;
-    if (allDone) {
-      const tick = document.createElement('span');
-      tick.className = 'day-tick';
-      tick.setAttribute('aria-label', `${group.label} complete`);
-      tick.appendChild(icon('check'));
-      right.appendChild(tick);
-    }
-
-    banner.append(left, right);
-    banner.addEventListener('click', () => toggleSection(group.key, isDay));
-
-    const ul = document.createElement('ul');
-    ul.className = 'task-list canva-list';
-    ul.hidden = !isExpanded;
-
-    if (group.items.length === 0) {
-      const emptyRow = document.createElement('li');
-      emptyRow.className = 'task-row';
-      const emptyText = document.createElement('span');
-      emptyText.className = 'subtle';
-      emptyText.textContent = `No tasks for ${group.label}.`;
-      emptyRow.appendChild(emptyText);
-      ul.appendChild(emptyRow);
-    } else {
-      group.items.forEach(task => ul.appendChild(createTaskRow(task, group.key)));
-    }
-
-    section.append(banner, ul);
-    dayBoard.appendChild(section);
-  });
-
-  const empty = document.getElementById('empty-state');
-  empty.hidden = allTaskRecords.length !== 0;
-  empty.querySelector('strong').textContent = tasks.filter === 'All' ? "It's a fresh start" : 'Nothing here yet';
-  empty.querySelector('p').textContent = tasks.filter === 'All' ? 'Add a task above to begin the climb.' : 'Add a task to this list or explore another list.';
-
-  const dayTasks = allTaskRecords.filter(t => getDaysForTask(t).includes(tasks.activeDay));
-  const dayTotal = dayTasks.length;
-  const dayCompleted = dayTasks.filter(t => isCompletedForDay(t, tasks.activeDay)).length;
-  const percent = dayTotal ? Math.round((dayCompleted / dayTotal) * 100) : 0;
-
-  document.getElementById('task-count').textContent = allTaskRecords.length + (allTaskRecords.length === 1 ? ' task' : ' tasks');
-  document.getElementById('active-day-label').textContent = tasks.activeDay;
-  document.getElementById('progress-percent').textContent = percent + '%';
-  document.getElementById('progress-fill').style.width = percent + '%';
-  document.getElementById('progress-track').setAttribute('aria-valuenow', String(percent));
-  document.getElementById('progress-caption').textContent = dayTotal
-    ? `${dayCompleted} of ${dayTotal} ${tasks.activeDay} tasks completed`
-    : `No tasks assigned to ${tasks.activeDay} yet.`;
-
-  const totalCompleted = allTaskRecords.filter(t => isCompletedForDay(t, todayName)).length;
-  [['first', 1], ['trail', 3], ['summit', 5]].forEach(([name, threshold]) => {
-    const badge = document.getElementById('badge-' + name);
-    const unlocked = totalCompleted >= threshold;
-    badge.classList.toggle('unlocked', unlocked);
-    badge.querySelector('.badge-state').replaceChildren(...(unlocked ? [icon('check-circle-2')] : []));
-  });
-
-  lucide.createIcons();
+  renderCategoriesAndTabs();
+  renderDayBoard();
+  renderProgressAndMilestones();
+  if (window.lucide && typeof window.lucide.createIcons === "function") {
+    window.lucide.createIcons();
+  }
 }
 
-async function toggleTask(task, button, contextDay) {
-  if (!tasks.ready) return message('Tasks are still loading. Please try again.');
-  button.disabled = true;
-  message('');
+function updateAuthUI() {
+  const statusEl = document.getElementById("auth-status");
+  const emailEl = document.getElementById("auth-email");
+  const passEl = document.getElementById("auth-password");
+  const signInBtn = document.getElementById("auth-signin-btn");
+  const signUpBtn = document.getElementById("auth-signup-btn");
+  const signOutBtn = document.getElementById("auth-signout-btn");
 
-  const targetDay = contextDay || tasks.activeDay;
-  const nextCompleted = !isCompletedForDay(task, targetDay);
-  const prevMap = task.completed_by_day && typeof task.completed_by_day === 'object'
-    ? task.completed_by_day
-    : {};
+  if (!statusEl) return;
 
-  const updated = {
-    ...task,
-    completed: nextCompleted,
-    completed_at: nextCompleted ? new Date().toISOString() : '',
-    completed_by_day: {
-      ...prevMap,
-      [targetDay]: nextCompleted
-    }
-  };
+  if (currentUser) {
+    statusEl.textContent = `Signed in: ${currentUser.email || "Account"}`;
+    if (emailEl) emailEl.hidden = true;
+    if (passEl) passEl.hidden = true;
+    if (signInBtn) signInBtn.hidden = true;
+    if (signUpBtn) signUpBtn.hidden = true;
+    if (signOutBtn) signOutBtn.hidden = false;
+  } else {
+    statusEl.textContent = "Guest mode (local)";
+    if (emailEl) emailEl.hidden = false;
+    if (passEl) passEl.hidden = false;
+    if (signInBtn) signInBtn.hidden = false;
+    if (signUpBtn) signUpBtn.hidden = false;
+    if (signOutBtn) signOutBtn.hidden = true;
+  }
+}
 
-  try {
-    if (window.dataSdk && typeof window.dataSdk.update === 'function') {
-      const result = await window.dataSdk.update(updated);
-      if (!result || !result.isOk) {
-        message('Could not update that task. Please try again.');
-      }
-    } else {
-      tasks.records = tasks.records.map(r => (r === task || (r.id && r.id === task.id) ? updated : r));
-      saveLocalRecords(tasks.records);
+async function initAuthAndSync() {
+  records = readLocalCache();
+  render();
+  updateAuthUI();
+
+  if (!supabaseClient) return;
+
+  const { data } = await supabaseClient.auth.getSession();
+  currentUser = data?.session?.user || null;
+  updateAuthUI();
+
+  if (currentUser) {
+    const cloudRecords = await pullCloudRecords();
+    if (cloudRecords) {
+      records = cloudRecords;
+      writeLocalCache(records);
       render();
     }
-  } catch (e) {
-    message('Could not update that task. Please try again.');
-  }
-  button.disabled = false;
-}
-
-async function deleteTask(task, button) {
-  if (!tasks.ready) return message('Tasks are still loading. Please try again.');
-  button.disabled = true;
-  message('');
-  try {
-    if (window.dataSdk && typeof window.dataSdk.delete === 'function') {
-      const result = await window.dataSdk.delete(task);
-      if (!result || !result.isOk) {
-        message('Could not delete that task. Please try again.');
-        button.disabled = false;
-      }
-    } else {
-      tasks.records = tasks.records.filter(r => r !== task && (!r.id || r.id !== task.id));
-      saveLocalRecords(tasks.records);
-      render();
-    }
-  } catch (e) {
-    message('Could not delete that task. Please try again.');
-    button.disabled = false;
-  }
-}
-
-document.getElementById('add-form').addEventListener('submit', async event => {
-  event.preventDefault();
-  const input = document.getElementById('task-input');
-  const title = input.value.trim();
-  if (!title) {
-    message('Enter a task to get started.');
-    input.focus();
-    return;
-  }
-  if (!tasks.ready) return message('Tasks are still loading. Please try again.');
-
-  const chosenList = document.getElementById('category-input').value;
-  if (chosenList && !listNames().includes(chosenList)) {
-    message('Choose an existing list or No list.');
-    return;
-  }
-  if (tasks.records.length >= 999) {
-    return message('The 999-item limit has been reached. Delete a task to add another.');
   }
 
-  const chosenDay = document.getElementById('day-input').value;
-  const chosenRepeat = repeatSelect.value;
-  const repeatInterval = Math.max(1, Number(customIntervalInput.value) || 1);
-  const repeatUnit = customUnitSelect.value;
-  const repeatDays = repeatUnit === 'week' ? selectedCustomWeekdays() : [];
-
-  if (chosenDay && DAYS_OF_WEEK.includes(chosenDay)) {
-    tasks.activeDay = chosenDay;
-    tasks.expandedDays.add(chosenDay);
-  }
-
-  const button = document.getElementById('add-button');
-  button.disabled = true;
-  button.textContent = 'Adding…';
-  message('');
-
-  const newTask = {
-    id: crypto.randomUUID ? crypto.randomUUID() : String(Date.now()),
-    title,
-    category: chosenList,
-    day: chosenDay,
-    completed: false,
-    created_at: new Date().toISOString(),
-    kind: 'task',
-    repeat: chosenRepeat,
-    repeat_interval: repeatInterval,
-    repeat_unit: repeatUnit,
-    repeat_days: repeatDays,
-    completed_at: '',
-    completed_by_day: {}
-  };
-
-  try {
-    if (window.dataSdk && typeof window.dataSdk.create === 'function') {
-      const result = await window.dataSdk.create(newTask);
-      if (result && result.isOk) {
-        input.value = '';
-        input.focus();
-      } else {
-        message('Could not add your task. Please try again.');
-      }
-    } else {
-      tasks.records = [...tasks.records, newTask];
-      saveLocalRecords(tasks.records);
-      render();
-      input.value = '';
-      input.focus();
-    }
-  } catch (e) {
-    message('Could not add your task. Please try again.');
-  }
-  button.disabled = false;
-  button.innerHTML = '<i data-lucide="plus"></i> Add task';
-  lucide.createIcons();
-});
-
-document.querySelector('#list-tabs [data-filter="All"]').addEventListener('click', () => selectList('All'));
-
-const newListForm = document.getElementById('new-list-form');
-const newListTab = document.getElementById('new-list-tab');
-
-function closeListForm() {
-  newListForm.hidden = true;
-  newListTab.setAttribute('aria-expanded', 'false');
-}
-
-newListTab.addEventListener('click', () => {
-  newListForm.hidden = !newListForm.hidden;
-  newListTab.setAttribute('aria-expanded', String(!newListForm.hidden));
-  if (!newListForm.hidden) document.getElementById('new-list-input').focus();
-});
-
-document.getElementById('cancel-list-button').addEventListener('click', () => {
-  closeListForm();
-  newListTab.focus();
-});
-
-newListForm.addEventListener('submit', async event => {
-  event.preventDefault();
-  const input = document.getElementById('new-list-input');
-  const name = input.value.trim();
-  if (!name) {
-    message('Enter a name for your list.');
-    input.focus();
-    return;
-  }
-  if (name.toLowerCase() === 'all' || listNames().some(n => n.toLowerCase() === name.toLowerCase())) {
-    message('That list name is already in use.');
-    input.focus();
-    return;
-  }
-  if (!tasks.ready) return message('Lists are still loading. Please try again.');
-  if (tasks.records.length >= 999) return message('The 999-item limit has been reached.');
-
-  const button = document.getElementById('create-list-button');
-  button.disabled = true;
-  button.textContent = 'Creating…';
-  message('');
-
-  const newList = {
-    id: crypto.randomUUID ? crypto.randomUUID() : String(Date.now()),
-    title: name,
-    category: name,
-    completed: false,
-    created_at: new Date().toISOString(),
-    kind: 'list'
-  };
-
-  try {
-    if (window.dataSdk && typeof window.dataSdk.create === 'function') {
-      const result = await window.dataSdk.create(newList);
-      if (result && result.isOk) {
-        input.value = '';
-        closeListForm();
-        selectList(name);
-      } else {
-        message('Could not create your list. Please try again.');
-      }
-    } else {
-      tasks.records = [...tasks.records, newList];
-      saveLocalRecords(tasks.records);
-      input.value = '';
-      closeListForm();
-      selectList(name);
-    }
-  } catch (e) {
-    message('Could not create your list. Please try again.');
-  }
-  button.disabled = false;
-  button.textContent = 'Create list';
-});
-
-tasks.records = loadLocalRecords();
-syncCustomRepeatUI();
-render();
-setInterval(render, 60000);
-
-(async () => {
-  if (!window.dataSdk || typeof window.dataSdk.init !== 'function') {
-    tasks.ready = true;
-    return;
-  }
-  try {
-    const result = await window.dataSdk.init({
-      onDataChanged(data) {
-        tasks.records = Array.isArray(data) ? data : [];
-        saveLocalRecords(tasks.records);
+  supabaseClient.auth.onAuthStateChange(async (_event, session) => {
+    currentUser = session?.user || null;
+    updateAuthUI();
+    if (currentUser) {
+      const cloudRecords = await pullCloudRecords();
+      if (cloudRecords) {
+        records = cloudRecords;
+        writeLocalCache(records);
         render();
       }
-    });
-    tasks.ready = true;
-    if (!result || !result.isOk) {
-      message('Using local browser storage for your tasks and lists.');
+    } else {
+      records = readLocalCache();
+      render();
     }
-  } catch (e) {
-    tasks.ready = true;
-    message('Using local browser storage for your tasks and lists.');
+  });
+
+  document.getElementById("auth-signin-btn")?.addEventListener("click", async () => {
+    const email = document.getElementById("auth-email")?.value.trim() || "";
+    const password = document.getElementById("auth-password")?.value || "";
+    const { error } = await supabaseClient.auth.signInWithPassword({ email, password });
+    if (error) setStatus(`Sign-in error: ${error.message}`);
+  });
+
+  document.getElementById("auth-signup-btn")?.addEventListener("click", async () => {
+    const email = document.getElementById("auth-email")?.value.trim() || "";
+    const password = document.getElementById("auth-password")?.value || "";
+    const { error } = await supabaseClient.auth.signUp({ email, password });
+    if (error) {
+      setStatus(`Sign-up error: ${error.message}`);
+    } else {
+      setStatus("Account created. Check your email if confirmation is enabled.");
+    }
+  });
+
+  document.getElementById("auth-signout-btn")?.addEventListener("click", async () => {
+    await supabaseClient.auth.signOut();
+  });
+}
+
+function bindEvents() {
+  const todayName = getTodayName();
+  const daySelect = document.getElementById("day-input");
+  if (daySelect && todayName) {
+    daySelect.value = todayName;
   }
-})();
+
+  const repeatSelect = document.getElementById("repeat-input");
+  const customBox = document.getElementById("custom-repeat-box");
+  const customUnitSelect = document.getElementById("custom-unit");
+  const weekdaysWrap = document.getElementById("custom-weekdays-wrap");
+
+  function syncCustomRepeatVisibility() {
+    const isCustom = repeatSelect?.value === "custom";
+    if (customBox) customBox.hidden = !isCustom;
+    if (weekdaysWrap) {
+      weekdaysWrap.hidden = customUnitSelect?.value === "day";
+    }
+  }
+
+  repeatSelect?.addEventListener("change", syncCustomRepeatVisibility);
+  customUnitSelect?.addEventListener("change", syncCustomRepeatVisibility);
+  syncCustomRepeatVisibility();
+
+  document.querySelectorAll("#custom-weekdays .day-pill").forEach((pill) => {
+    pill.addEventListener("click", () => {
+      const next = !pill.classList.contains("active");
+      pill.classList.toggle("active", next);
+      pill.setAttribute("aria-pressed", String(next));
+    });
+  });
+
+  const newListTab = document.getElementById("new-list-tab");
+  const newListForm = document.getElementById("new-list-form");
+  const newListInput = document.getElementById("new-list-input");
+  const cancelListBtn = document.getElementById("cancel-list-button");
+
+  newListTab?.addEventListener("click", () => {
+    if (!newListForm) return;
+    const opening = newListForm.hidden;
+    newListForm.hidden = !opening;
+    newListTab.setAttribute("aria-expanded", String(opening));
+    if (opening) newListInput?.focus();
+  });
+
+  cancelListBtn?.addEventListener("click", () => {
+    if (!newListForm) return;
+    newListForm.hidden = true;
+    newListTab?.setAttribute("aria-expanded", "false");
+    if (newListInput) newListInput.value = "";
+  });
+
+  newListForm?.addEventListener("submit", (e) => {
+    e.preventDefault();
+    const name = (newListInput?.value || "").trim();
+    if (!name) return;
+
+    const existing = getCustomCategories();
+    if (!existing.includes(name)) {
+      const listRecord = {
+        id: `list_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+        type: "list",
+        name,
+        created_at: new Date().toISOString()
+      };
+      records.push(listRecord);
+      activeFilter = name;
+      render();
+      saveAndSyncRecord(listRecord);
+    }
+
+    if (newListInput) newListInput.value = "";
+    newListForm.hidden = true;
+    newListTab?.setAttribute("aria-expanded", "false");
+  });
+
+  const addForm = document.getElementById("add-form");
+  const taskInput = document.getElementById("task-input");
+  const categoryInput = document.getElementById("category-input");
+
+  addForm?.addEventListener("submit", (e) => {
+    e.preventDefault();
+    const title = (taskInput?.value || "").trim();
+    if (!title) return;
+
+    const chosenDay = daySelect ? daySelect.value : todayName;
+    const mode = repeatSelect ? repeatSelect.value : "none";
+    let repeatConfig = { mode: "none", interval: 1, unit: "day", days: [] };
+
+    if (mode === "daily" || mode === "weekly" || mode === "monthly") {
+      repeatConfig = { mode, interval: 1, unit: "day", days: [] };
+    } else if (mode === "custom") {
+      const interval = Math.max(1, Number(document.getElementById("custom-interval")?.value) || 1);
+      const unit = document.getElementById("custom-unit")?.value || "week";
+      const days = Array.from(document.querySelectorAll("#custom-weekdays .day-pill.active"))
+        .map((btn) => btn.dataset.day)
+        .filter(Boolean);
+      repeatConfig = { mode: "custom", interval, unit, days };
+    }
+
+    const newTask = {
+      id: `task_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+      type: "task",
+      title,
+      category: categoryInput?.value || "",
+      day: chosenDay,
+      repeat: repeatConfig,
+      completed: false,
+      completed_by_day: {},
+      created_at: new Date().toISOString()
+    };
+
+    records.push(newTask);
+    if (chosenDay !== undefined) {
+      expandedDays.add(chosenDay);
+    }
+    if (taskInput) taskInput.value = "";
+    render();
+    saveAndSyncRecord(newTask);
+  });
+
+  setInterval(() => {
+    renderProgressAndMilestones();
+  }, 60000);
+}
+
+document.addEventListener("DOMContentLoaded", () => {
+  bindEvents();
+  initAuthAndSync();
+});
