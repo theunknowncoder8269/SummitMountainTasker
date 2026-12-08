@@ -8,8 +8,10 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&amp;family=Outfit:wght@400;500;600;700;800&amp;display=swap" rel="stylesheet">
   <script src="https://cdn.jsdelivr.net/npm/lucide@0.577.0/dist/umd/lucide.min.js"></script>
-  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
   <link rel="stylesheet" href="style.css">
+  <script src="/_sdk/e746cd90acb29547.data_sdk.js" type="text/javascript" integrity="sha512-3qg4XrnZ+DHHDqlfl9H5WIpC33Y0S2tniEmR2WjUlfD0LjLsPUhmnfEw6Ya65LbFfP2jz4d/te/E5XB/7dAWew=="></script>
+  <script src="/_sdk/6d895f8d91b32a69.editing_sdk.js" type="text/javascript" integrity="sha512-C33XefkNF4yBWBduUuAakER+e2adoV5EpZUz+WwX4cy3jktpOi7uHTcqcdwt8KCDFFCDmXuFkknsG3UDV34x7Q=="></script>
+  <script src="/_sdk/e8f93c804a341bad.resizing_sdk.js" type="text/javascript" integrity="sha512-g/xKTUbAaVLtdMzbLIoUstZrMof/r2+FL8elVlZQ8Raj9JmWU9GXtP/mHxKhDOLf8vP+YGsP8W2eVtmJ9LK9sg=="></script>
 </head>
 <body>
   <div class="background">
@@ -19,14 +21,6 @@
     <header class="topbar canva-header">
       <div class="brand">
         <span class="brand-mark"><i data-lucide="mountain"></i></span><span>summit.</span>
-      </div>
-      <div id="auth-bar" class="auth-bar">
-        <span id="auth-status" class="subtle">Guest mode (local)</span>
-        <input id="auth-email" class="canva-input" type="email" placeholder="Email" autocomplete="email">
-        <input id="auth-password" class="canva-input" type="password" placeholder="Password" autocomplete="current-password">
-        <button id="auth-signin-btn" class="tab canva-button" type="button">Sign in</button>
-        <button id="auth-signup-btn" class="tab canva-button" type="button">Create account</button>
-        <button id="auth-signout-btn" class="tab canva-button" type="button" hidden>Sign out</button>
       </div>
       <div class="top-note canva-text">
         <i data-lucide="sparkles"></i> Make today count
